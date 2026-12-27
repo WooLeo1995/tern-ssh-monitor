@@ -1,0 +1,5 @@
+# The package loads, registers the four SSH widgets and keeps them hidden
+# while the focused pane runs no ssh.
+ready
+widgets set ssh-monitor/cpu ssh-monitor/memory ssh-monitor/disk ssh-monitor/network
+shot ssh-monitor-idle

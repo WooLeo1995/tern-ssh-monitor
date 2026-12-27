@@ -1,0 +1,8 @@
+schema = 1
+id = "ssh-monitor"
+name = "SSH Monitor"
+version = "0.1.0"
+description = "Widget-bar meters for the server the focused pane is ssh'd to."
+icon = "monitor"
+window = "window.luau"
+styles = ["styles.css"]

@@ -1,0 +1,247 @@
+/* SSH Monitor replaces Tern's own system meters while a focused pane is
+   ssh'd: a built-in meter hides while its SSH counterpart has a face, and
+   comes back when the SSH one goes blank. */
+#widgetbar:has(.wg[data-widget='ssh-monitor/cpu']:not(.blank)) .wg[data-widget='cpu'],
+#widgetbar:has(.wg[data-widget='ssh-monitor/memory']:not(.blank)) .wg[data-widget='memory'],
+#widgetbar:has(.wg[data-widget='ssh-monitor/disk']:not(.blank)) .wg[data-widget='disk'],
+#widgetbar:has(.wg[data-widget='ssh-monitor/network']:not(.blank)) .wg[data-widget='network'] {
+	display: none;
+}
+
+/* The generic meter's fill takes the same warn/bad colors as Tern's own
+   meters (level names are private attributes; nothing colors the text). */
+#widgetbar .wg[data-plugin='ssh-monitor'][data-tone='warn'] {
+	--wg-fill: var(--warn-mark, var(--warn));
+}
+#widgetbar .wg[data-plugin='ssh-monitor'][data-tone='error'],
+#widgetbar .wg[data-plugin='ssh-monitor'][data-tone='bad'] {
+	--wg-fill: var(--bad);
+}
+
+/* Keep the reading's width steady as its figures change, like the built-in
+   meters' readings. */
+#widgetbar .wg[data-plugin='ssh-monitor'][data-widget='ssh-monitor/cpu'] .wg-v,
+#widgetbar .wg[data-plugin='ssh-monitor'][data-widget='ssh-monitor/memory'] .wg-v {
+	text-align: right;
+	&::before {
+		content: '100%';
+	}
+}
+#widgetbar .wg[data-plugin='ssh-monitor'][data-widget='ssh-monitor/disk'] .wg-v::before {
+	content: '999 GB free';
+}
+#widgetbar .wg[data-plugin='ssh-monitor'][data-widget='ssh-monitor/network'] .wg-v::before {
+	content: '999 MB/s';
+}
+
+/* ---------- rich hover cards: same layout language as Tern's cards ---------- */
+
+.wgc[data-widget^='ssh-monitor/'] {
+	.wgc-head {
+		padding-bottom: 6px;
+	}
+	.wgc-plugin-row[data-id='meta'] {
+		min-height: 14px;
+		line-height: 14px;
+		margin-top: -4px;
+		margin-bottom: 4px;
+		.wgc-plugin-v {
+			flex: 1;
+			text-align: right;
+			font: 11px var(--sans);
+			color: var(--t3);
+		}
+	}
+	.wgc-plugin-row[data-id='hero'] {
+		align-items: baseline;
+		gap: 4px;
+		min-height: 30px;
+		line-height: 30px;
+		.wgc-k {
+			flex: none;
+			max-width: none;
+			color: var(--t1);
+			font: 550 24px/28px var(--sans);
+			letter-spacing: -0.03em;
+			font-variant-numeric: tabular-nums;
+		}
+		.wgc-plugin-v {
+			flex: 1;
+			text-align: right;
+			font-size: 11.5px;
+			color: var(--t3);
+		}
+	}
+	/* dense bars read as the built-in meter's area sparkline */
+	.wgc-plugin-row[data-id='history'],
+	.wgc-plugin-row[data-id='mem-history'],
+	.wgc-plugin-row[data-id='disk-history'],
+	.wgc-plugin-row[data-id='net-chart'] {
+		.wgc-plugin-chart {
+			gap: 1px;
+			align-items: flex-end;
+			.b {
+				flex: 1 1 0;
+				min-width: 1px;
+				max-width: 6px;
+				border-radius: 1px 1px 0 0;
+			}
+		}
+	}
+	.wgc-plugin-row[data-id='axis'] {
+		min-height: 16px;
+		line-height: 16px;
+		margin-top: 2px;
+		.wgc-k {
+			flex: none;
+			max-width: none;
+			font-size: 11px;
+			color: var(--t3);
+		}
+		.wgc-plugin-v {
+			flex: 1;
+			text-align: right;
+			font-size: 11px;
+			color: var(--t2);
+		}
+	}
+	/* top-process rows: name on the left, figure on the right */
+	.wgc-plugin-row[data-id^='proc-'],
+	.wgc-plugin-row[data-id^='mem-proc-'] {
+		gap: 6px;
+		.wgc-k {
+			flex: 0 1 auto;
+			max-width: 74%;
+			color: var(--t1);
+			font-size: 12px;
+		}
+		.wgc-plugin-v {
+			flex: 0 0 auto;
+			margin-left: auto;
+			text-align: right;
+			color: var(--t1);
+			font-variant-numeric: tabular-nums;
+		}
+	}
+	.wgc-plugin-row[data-id='proc-none'],
+	.wgc-plugin-row[data-id='mem-proc-none'] {
+		.wgc-plugin-v {
+			color: var(--t3);
+		}
+	}
+	.wgc-plugin-row[data-id='mem-meter'],
+	.wgc-plugin-row[data-id='disk-meter'] {
+		.wgc-plugin-meter {
+			height: 6px;
+			border-radius: 999px;
+		}
+	}
+	/* the footer row takes the card's full width, as the built-in foot does */
+	.wgc-sec:has(> [data-id='foot']) {
+		padding-bottom: 0;
+	}
+	.wgc-plugin-row[data-id='foot'] {
+		min-height: 18px;
+		margin: 4px -12px 0;
+		padding: 7px 12px 8px;
+		border-top: 1px solid var(--l1);
+		.wgc-k {
+			flex: 1;
+			color: var(--t3);
+			font: 11.5px var(--sans);
+			font-variant-numeric: tabular-nums;
+		}
+		.wgc-plugin-act {
+			height: 22px;
+		}
+	}
+}
+
+.wgc[data-widget='ssh-monitor/cpu'] {
+	.wgc-plugin-row[data-id='hero'] {
+		min-height: 32px;
+		line-height: 32px;
+		.wgc-k {
+			font: 550 26px/30px var(--sans);
+		}
+	}
+	.wgc-plugin-row[data-id='history'] {
+		padding: 2px 0 0;
+		.wgc-plugin-chart {
+			height: 56px;
+		}
+	}
+	.wgc-plugin-row[data-id='cores'] {
+		padding-bottom: 4px;
+		.wgc-plugin-chart {
+			height: 28px;
+			gap: 3px;
+			align-items: stretch;
+			.b {
+				flex: 1 1 0;
+				min-width: 0;
+				max-width: none;
+				height: 100%;
+				border-radius: 2px;
+				background: linear-gradient(
+					to top,
+					var(--tc, var(--t4)) calc(var(--v) * 100%),
+					var(--fill-2) calc(var(--v) * 100%)
+				);
+			}
+		}
+	}
+}
+
+.wgc[data-widget='ssh-monitor/memory'] {
+	.wgc-plugin-row[data-id='mem-history'] .wgc-plugin-chart {
+		height: 36px;
+	}
+}
+
+.wgc[data-widget='ssh-monitor/disk'] {
+	.wgc-plugin-row[data-id='disk-history'] .wgc-plugin-chart {
+		height: 36px;
+	}
+}
+
+.wgc[data-widget='ssh-monitor/network'] {
+	.wgc-head + .wgc-sec {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		column-gap: 12px;
+		row-gap: 2px;
+	}
+	.wgc-plugin-row[data-id='meta'] {
+		grid-column: 1 / -1;
+	}
+	.wgc-plugin-row[data-id='rx'],
+	.wgc-plugin-row[data-id='tx'] {
+		flex-direction: column-reverse;
+		align-items: flex-start;
+		gap: 0;
+		min-height: 0;
+		line-height: normal;
+		.wgc-k {
+			flex: none;
+			max-width: none;
+			font: 550 18px/22px var(--sans);
+			letter-spacing: -0.02em;
+			color: var(--t1);
+			font-variant-numeric: tabular-nums;
+			white-space: nowrap;
+		}
+		.wgc-plugin-v {
+			flex: none;
+			text-align: left;
+			font-size: 11px;
+			color: var(--t3);
+		}
+	}
+	.wgc-plugin-row[data-id='net-chart'] {
+		grid-column: 1 / -1;
+		.wgc-plugin-chart {
+			height: 44px;
+		}
+	}
+}

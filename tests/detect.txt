@@ -1,0 +1,14 @@
+# Before ssh the built-in meters show; while the focused pane runs ssh the
+# plugin's four meters replace them (pending, then an error with no usable
+# probe connection).
+ready
+widgets set cpu memory disk network ssh-monitor/cpu ssh-monitor/memory ssh-monitor/disk ssh-monitor/network
+shot ssh-monitor-local
+run "ssh -o 'ProxyCommand=cat' 127.0.0.1"
+wait 200
+expect-node "#widgetbar .wg[data-widget='ssh-monitor/cpu']"
+shot ssh-monitor-pending
+wait 10000
+expect-node "#widgetbar .wg[data-widget='ssh-monitor/cpu'][data-tone='error']"
+shot ssh-monitor-error
+key Control+c
