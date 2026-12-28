@@ -779,6 +779,21 @@ local function foot_row(uptime: number?): any
 	}
 end
 
+local function state_card(target: Target, err: string?): { any }
+	local rows: { any } = { { id = "meta", text = target.dest } }
+	if err ~= nil and err ~= "" then
+		local msg = "Probe failed: " .. err
+		if #msg > 200 then
+			msg = string.sub(msg, 1, 199) .. "…"
+		end
+		table.insert(rows, { id = "probe-error", text = msg, tone = "error" })
+	else
+		table.insert(rows, { id = "probe-pending", text = "Sampling the remote host…", tone = "muted" })
+	end
+	table.insert(rows, foot_row(nil))
+	return rows
+end
+
 local function chart_bar(value: number, title: string?, tone: string?): any
 	return { value = clamp01(value), title = title, tone = tone }
 end
@@ -790,6 +805,22 @@ local function tail_series(src: { number }, n: number, title: string, warn: numb
 		local share = clamp01(v)
 		local tone = if bad ~= nil and warn ~= nil then level_tone(share, warn, bad) else nil
 		out[i] = chart_bar(share, string.format("%s %.0f%%", title, share * 100), tone)
+	end
+	return out
+end
+
+local function pad_points(series: { any }, n: number): { any }
+	local count = #series
+	if count >= n then
+		return series
+	end
+	local out: { any } = {}
+	local lead = n - count
+	for i = 1, lead do
+		out[i] = 0
+	end
+	for i = 1, count do
+		out[lead + i] = series[i]
 	end
 	return out
 end
@@ -814,7 +845,7 @@ local function cpu_card(target: Target, sample: Sample, h: History, err: string?
 	end
 	table.insert(rows, { id = "hero", label = fmt_pct(share), text = load_text })
 
-	local cpu_points = tail_series(h.cpu, CARD_SPAN, "CPU", 0.80, 0.95)
+	local cpu_points = pad_points(tail_series(h.cpu, CARD_SPAN, "CPU", 0.80, 0.95), CARD_SPAN)
 	table.insert(rows, {
 		id = "history",
 		chart = { kind = "spark", series = cpu_points, min = 0, max = 1 },
@@ -850,24 +881,26 @@ local function cpu_card(target: Target, sample: Sample, h: History, err: string?
 	elseif sample.physical ~= nil and sample.physical > 0 and (core_count == 0 or sample.physical < core_count) then
 		kinds = tr("cards_cpu.physical_cores", { n = sample.physical }, "{n} physical")
 	end
-	if core_heading ~= "" or kinds ~= "" then
-		table.insert(rows, { text = core_heading, label = kinds, heading = true })
-		local loads = sample.core_loads
-		if loads ~= nil and #loads > 0 then
-			local bars: { any } = {}
-			for i, pct in ipairs(loads) do
-				local s = clamp01(pct / 100)
-				table.insert(bars, chart_bar(
-					s,
-					string.format("CPU %d · %.0f%%", i, s * 100),
-					level_tone(s, 0.80, 0.95)
-				))
-			end
-			table.insert(rows, {
-				id = "cores",
-				chart = { kind = "bars", series = bars, min = 0, max = 1 },
-			})
+	local loads = sample.core_loads
+	if loads ~= nil and #loads > 0 then
+		if core_heading ~= "" or kinds ~= "" then
+			table.insert(rows, { text = core_heading, label = kinds, heading = true })
 		end
+		local bars: { any } = {}
+		for i, pct in ipairs(loads) do
+			local s = clamp01(pct / 100)
+			table.insert(bars, chart_bar(
+				s,
+				string.format("CPU %d · %.0f%%", i, s * 100),
+				level_tone(s, 0.80, 0.95)
+			))
+		end
+		table.insert(rows, {
+			id = "cores",
+			chart = { kind = "bars", series = bars, min = 0, max = 1 },
+		})
+	elseif core_heading ~= "" or kinds ~= "" then
+		table.insert(rows, { id = "cores-meta", label = core_heading, text = kinds })
 	end
 
 	table.insert(rows, {
@@ -931,13 +964,14 @@ local function memory_card(target: Target, sample: Sample, h: History, err: stri
 	local used_figure, used_unit = fmt_parts(used)
 	table.insert(rows, {
 		id = "hero",
-		label = used_figure,
-		text = string.format(
-			"%s / %s · %s",
-			used_unit,
-			fmt_size(total),
-			tr("cards_memory.available", { value = fmt_size(free) }, "{value} available")
-		),
+		label = used_figure .. " " .. used_unit,
+		text = (string.gsub(
+			tr("cards_memory.of_2", { unit = "", value = fmt_size(total) }, "of {value}"),
+			"^%s+",
+			""
+		))
+			.. " · "
+			.. tr("cards_memory.available", { value = fmt_size(free) }, "{value} available"),
 	})
 	table.insert(rows, {
 		id = "mem-meter",
@@ -960,7 +994,7 @@ local function memory_card(target: Target, sample: Sample, h: History, err: stri
 		id = "mem-history",
 		chart = {
 			kind = "spark",
-			series = tail_series(h.mem, CARD_SPAN, "Memory", 0.85, 0.95),
+			series = pad_points(tail_series(h.mem, CARD_SPAN, "Memory", 0.85, 0.95), CARD_SPAN),
 			min = 0,
 			max = 1,
 		},
@@ -1028,12 +1062,14 @@ local function disk_card(target: Target, sample: Sample, h: History, err: string
 	local figure, unit = fmt_parts(free)
 	table.insert(rows, {
 		id = "hero",
-		label = figure,
-		text = string.format(
-			"%s · %s",
-			tr("disk.free_2", { unit = unit }, "{unit} free"),
-			tr("disk.used_2", { value = string.format("%.0f", share * 100) }, "{value}% used")
-		),
+		label = figure .. " " .. unit,
+		text = (string.gsub(
+			tr("disk.free_2", { unit = "" }, "free"),
+			"^%s+",
+			""
+		))
+			.. " · "
+			.. tr("disk.used_2", { value = string.format("%.0f", share * 100) }, "{value}% used"),
 	})
 	table.insert(rows, {
 		id = "disk-meter",
@@ -1053,7 +1089,7 @@ local function disk_card(target: Target, sample: Sample, h: History, err: string
 		id = "disk-history",
 		chart = {
 			kind = "spark",
-			series = tail_series(h.disk, CARD_SPAN, "Disk", 0.85, 0.95),
+			series = pad_points(tail_series(h.disk, CARD_SPAN, "Disk", 0.85, 0.95), CARD_SPAN),
 			min = 0,
 			max = 1,
 		},
@@ -1116,30 +1152,36 @@ local function network_card(target: Target, sample: Sample, h: History, err: str
 	end
 	table.insert(rows, {
 		id = "net-chart",
-		chart = { kind = "spark", series = points },
+		chart = { kind = "spark", series = pad_points(points, CARD_SPAN) },
 	})
 
+	table.insert(rows, {
+		id = "net-traffic",
+		text = tr("cards_network.traffic", nil, "Traffic"),
+		label = tr("cards_network.down", nil, "Down") .. "  " .. tr("cards_network.up", nil, "Up"),
+		heading = true,
+	})
 	local avg_div = math.max(1, n)
 	table.insert(rows, {
-		text = tr("cards_network.peak", nil, "Peak"),
-		label = string.format("%s · %s", fmt_speed(peak_rx), fmt_speed(peak_tx)),
-		heading = true,
+		id = "net-peak",
+		label = tr("cards_network.peak", nil, "Peak"),
+		text = "↓ " .. fmt_speed(peak_rx) .. "  ↑ " .. fmt_speed(peak_tx),
 	})
 	table.insert(rows, {
 		id = "net-avg",
 		label = tr("cards_network.average", nil, "Average"),
-		text = string.format("%s · %s", fmt_speed(sum_rx / avg_div), fmt_speed(sum_tx / avg_div)),
+		text = "↓ " .. fmt_speed(sum_rx / avg_div) .. "  ↑ " .. fmt_speed(sum_tx / avg_div),
 	})
 	table.insert(rows, {
 		id = "net-last",
 		label = tr("cards_memory.last_s", { value = CARD_SPAN * 2 }, "Last {value} s"),
-		text = string.format("%s · %s", fmt_size(sum_rx * 2), fmt_size(sum_tx * 2)),
+		text = "↓ " .. fmt_size(sum_rx * 2) .. "  ↑ " .. fmt_size(sum_tx * 2),
 	})
 	if sample.boot_rx ~= nil and sample.boot_tx ~= nil then
 		table.insert(rows, {
 			id = "net-boot",
 			label = tr("cards_network.since_boot", nil, "Since boot"),
-			text = string.format("%s · %s", fmt_size(sample.boot_rx), fmt_size(sample.boot_tx)),
+			text = "↓ " .. fmt_size(sample.boot_rx) .. "  ↑ " .. fmt_size(sample.boot_tx),
 		})
 	end
 
@@ -1186,12 +1228,14 @@ local function render_metric(metric: string, pane: StatusPaneInfo?): WidgetView?
 				text = "?",
 				tone = "error",
 				title = target.dest .. "\nlast probe failed: " .. err,
+				card = state_card(target, err),
 			}
 		end
 		return {
 			text = "…",
 			tone = "muted",
 			title = "SSH monitor: sampling " .. target.dest,
+			card = state_card(target, nil),
 		}
 	end
 
@@ -1316,6 +1360,26 @@ local function refresh_active(target: Target)
 	tern.chrome.refresh()
 end
 
+local function focused_target(cx: WindowCx): Target?
+	local focused = cx.session:focused()
+	if focused == nil then
+		return nil
+	end
+	local info = cx.session:pane(focused)
+	local line: string? = nil
+	if info ~= nil and info.running ~= nil then
+		line = info.running.line
+	end
+	if line == nil then
+		return nil
+	end
+	local target = parse_ssh(line)
+	if target ~= nil then
+		targets[focused] = target
+	end
+	return target
+end
+
 tern.command({
 	id = "refresh",
 	title = "SSH Monitor: Refresh",
@@ -1328,24 +1392,22 @@ tern.command({
 			cx:toast("warning", "No focused pane")
 			return
 		end
-		local info = cx.session:pane(focused)
-		local line: string? = nil
-		if info ~= nil and info.running ~= nil then
-			line = info.running.line
-		end
-		local target = if line ~= nil then parse_ssh(line) else nil
+		local target = focused_target(cx)
 		if target == nil then
 			cx:toast("warning", "No ssh command in the focused pane")
 			return
 		end
-		targets[focused] = target
 		refresh_active(target)
 	end,
 })
 
-tern.on("widget_action", function(ev, _cx)
-	if ev.act == "refresh" and monitor ~= nil then
-		refresh_active(monitor.target)
+tern.on("widget_action", function(ev, cx)
+	if ev.act == "refresh" then
+		local target = if monitor ~= nil then monitor.target else focused_target(cx)
+		if target == nil then
+			return nil
+		end
+		refresh_active(target)
 		return true
 	end
 	return nil
