@@ -225,6 +225,20 @@ local function history_peak_mean(src: { number }, n: number): (number, number, n
 	return peak, sum / count, count
 end
 
+local function net_domain(h: History): number
+	local peak = HISTORY_NET_FLOOR
+	for _, v in ipairs(h.net) do
+		if v > peak then
+			peak = v
+		end
+	end
+	if peak <= HISTORY_NET_FLOOR then
+		return HISTORY_NET_FLOOR
+	end
+	local octave = math.ceil((math.log(peak / HISTORY_NET_FLOOR) / math.log(2)) * 4) / 4
+	return HISTORY_NET_FLOOR * 2 ^ octave
+end
+
 local function fmt_duration(seconds: number): string
 	local s = math.max(0, math.floor(seconds))
 	if s == 0 then
@@ -515,7 +529,7 @@ local function parse_block(lines: { string }): (Sample?, string?)
 		and sample.disk_total == nil
 		and sample.net_rx == nil
 	then
-		return nil, "probe returned no metrics"
+		return nil, tern.i18n.t("err_no_metrics")
 	end
 	return sample, nil
 end
@@ -586,7 +600,7 @@ local function on_line(mon: Monitor, line: string)
 				mon.last_block = tern.now()
 				apply_sample(mon, sample)
 			else
-				errors[mon.key] = err or "probe returned no metrics"
+				errors[mon.key] = err or tern.i18n.t("err_no_metrics")
 				tern.chrome.refresh()
 			end
 		end
@@ -615,16 +629,16 @@ local function on_exit(mon: Monitor, result: SpawnExit)
 	monitor = nil
 	local msg: string
 	if mon.got_sample then
-		msg = "ssh connection closed"
+		msg = tern.i18n.t("err_ssh_closed")
 	elseif result.status ~= 0 then
 		local detail = last_line(mon.stderr_text)
 		if detail == "" then
-			msg = "ssh exited with status " .. tostring(result.status)
+			msg = tern.i18n.t("err_ssh_status", { status = tostring(result.status) })
 		else
 			msg = detail
 		end
 	else
-		msg = "ssh probe closed"
+		msg = tern.i18n.t("err_probe_closed")
 	end
 	errors[mon.key] = msg
 	retry_at[mon.key] = tern.now() + RETRY_MS
@@ -661,7 +675,7 @@ local function start_monitor(target: Target)
 		if monitor == mon then
 			monitor = nil
 		end
-		errors[target.key] = "cannot start ssh: " .. tostring(child)
+		errors[target.key] = tern.i18n.t("err_start_ssh", { err = tostring(child) })
 		retry_at[target.key] = now + RETRY_MS
 		tern.chrome.refresh()
 		return
@@ -678,7 +692,7 @@ local function start_monitor(target: Target)
 		pcall(function()
 			child:kill()
 		end)
-		errors[target.key] = "cannot start ssh probe: " .. tostring(werr)
+		errors[target.key] = tern.i18n.t("err_start_probe", { err = tostring(werr) })
 		retry_at[target.key] = now + RETRY_MS
 		tern.chrome.refresh()
 	end
@@ -742,11 +756,19 @@ local function sync(cx: WindowCx)
 		end
 		local limit = if monitor.got_sample then STALE_MS else CONNECT_TIMEOUT_MS
 		if now - since > limit then
-			local msg = if monitor.got_sample then "no updates from ssh probe" else "timed out waiting for ssh probe"
+			local msg = if monitor.got_sample
+				then tern.i18n.t("err_probe_no_updates")
+				else tern.i18n.t("err_probe_timeout")
 			local mkey = monitor.key
 			stop_monitor()
 			errors[mkey] = msg
 			retry_at[mkey] = now + RETRY_MS
+			changed = true
+		end
+	end
+	if target ~= nil then
+		local last = samples[target.key]
+		if last ~= nil and (errors[target.key] ~= nil or tern.now() - last.at > STALE_MS) then
 			changed = true
 		end
 	end
@@ -757,17 +779,74 @@ end
 
 -- Rich widget cards ---------------------------------------------------
 
-local function meta_text(target: Target, extra: string?): string
+local function truncate_text(text: string, limit: number): string
+	if #text <= limit then
+		return text
+	end
+	local cut = limit - 3
+	if cut <= 0 then
+		return "…"
+	end
+	while cut > 0 do
+		local b = string.byte(text, cut + 1)
+		if b == nil or b < 0x80 or b >= 0xC0 then
+			break
+		end
+		cut -= 1
+	end
+	return string.sub(text, 1, cut) .. "…"
+end
+
+local function meta_text(target: Target, extra: string?, err: string?): string
 	local bits: { string } = {}
 	if extra ~= nil and extra ~= "" then
 		table.insert(bits, extra)
 	end
 	table.insert(bits, target.dest)
-	local text = table.concat(bits, " · ")
-	if #text > 200 then
-		text = string.sub(text, 1, 199) .. "…"
+	local base = table.concat(bits, " · ")
+	if err == nil or err == "" then
+		return truncate_text(base, 200)
 	end
-	return text
+	local suffix = " · " .. err
+	if #suffix > 180 then
+		suffix = " · " .. truncate_text(err, 176)
+	end
+	local room = 200 - #suffix
+	local head = if #base > room then truncate_text(base, room) else base
+	return head .. suffix
+end
+
+local function fmt_age(ms: number): string
+	local sec = math.max(0, math.floor(ms / 1000))
+	if sec < 60 then
+		return tern.i18n.t("age_seconds", { n = sec })
+	elseif sec < 3600 then
+		return tern.i18n.t("age_minutes", { n = math.floor(sec / 60) })
+	end
+	return tern.i18n.t("age_hours", { n = math.floor(sec / 3600) })
+end
+
+local function sample_stale(sample: Sample, err: string?): (boolean, string)
+	local age_ms = math.max(0, tern.now() - sample.at)
+	local stale = (err ~= nil and err ~= "") or age_ms > STALE_MS
+	return stale, fmt_age(age_ms)
+end
+
+local function add_meta_rows(rows: { any }, target: Target, extra: string?, sample: Sample, err: string?)
+	local stale, age = sample_stale(sample, err)
+	table.insert(rows, {
+		id = "meta",
+		text = meta_text(target, extra, err),
+		tone = if stale then "muted" else nil,
+	})
+	if stale then
+		table.insert(rows, {
+			id = "stale",
+			text = tern.i18n.t("stale_data", { age = age }),
+			tone = "muted",
+		})
+	end
+	return stale
 end
 
 local function foot_row(uptime: number?): any
@@ -780,15 +859,15 @@ local function foot_row(uptime: number?): any
 end
 
 local function state_card(target: Target, err: string?): { any }
-	local rows: { any } = { { id = "meta", text = target.dest } }
+	local rows: { any } = { { id = "meta", text = truncate_text(target.dest, 200) } }
 	if err ~= nil and err ~= "" then
-		local msg = "Probe failed: " .. err
-		if #msg > 200 then
-			msg = string.sub(msg, 1, 199) .. "…"
-		end
-		table.insert(rows, { id = "probe-error", text = msg, tone = "error" })
+		table.insert(rows, {
+			id = "probe-error",
+			text = truncate_text(tern.i18n.t("probe_failed", { err = err }), 200),
+			tone = "error",
+		})
 	else
-		table.insert(rows, { id = "probe-pending", text = "Sampling the remote host…", tone = "muted" })
+		table.insert(rows, { id = "probe-pending", text = tern.i18n.t("sampling"), tone = "muted" })
 	end
 	table.insert(rows, foot_row(nil))
 	return rows
@@ -833,11 +912,7 @@ local function cpu_card(target: Target, sample: Sample, h: History, err: string?
 		elseif sample.host ~= nil and sample.host ~= ""
 		then sample.host
 		else ""
-	local meta = meta_text(target, chip_or_host)
-	if err ~= nil and err ~= "" then
-		meta = meta .. " · " .. err
-	end
-	table.insert(rows, { id = "meta", text = meta })
+	add_meta_rows(rows, target, chip_or_host, sample, err)
 
 	local load_text = ""
 	if sample.load ~= nil and sample.load ~= "" then
@@ -845,7 +920,7 @@ local function cpu_card(target: Target, sample: Sample, h: History, err: string?
 	end
 	table.insert(rows, { id = "hero", label = fmt_pct(share), text = load_text })
 
-	local cpu_points = pad_points(tail_series(h.cpu, CARD_SPAN, "CPU", 0.80, 0.95), CARD_SPAN)
+	local cpu_points = pad_points(tail_series(h.cpu, CARD_SPAN, tr("cards_cpu.cpu", nil, "CPU"), 0.80, 0.95), CARD_SPAN)
 	table.insert(rows, {
 		id = "history",
 		chart = { kind = "spark", series = cpu_points, min = 0, max = 1 },
@@ -877,7 +952,7 @@ local function cpu_card(target: Target, sample: Sample, h: History, err: string?
 	end
 	local kinds = ""
 	if sample.perf ~= nil and sample.eff ~= nil and sample.perf > 0 then
-		kinds = string.format("%d performance · %d efficiency", sample.perf, sample.eff)
+		kinds = tern.i18n.t("cpu_kinds", { perf = sample.perf, eff = sample.eff })
 	elseif sample.physical ~= nil and sample.physical > 0 and (core_count == 0 or sample.physical < core_count) then
 		kinds = tr("cards_cpu.physical_cores", { n = sample.physical }, "{n} physical")
 	end
@@ -891,7 +966,7 @@ local function cpu_card(target: Target, sample: Sample, h: History, err: string?
 			local s = clamp01(pct / 100)
 			table.insert(bars, chart_bar(
 				s,
-				string.format("CPU %d · %.0f%%", i, s * 100),
+				string.format("%s %d · %.0f%%", tr("cards_cpu.cpu", nil, "CPU"), i, s * 100),
 				level_tone(s, 0.80, 0.95)
 			))
 		end
@@ -920,9 +995,7 @@ local function cpu_card(target: Target, sample: Sample, h: History, err: string?
 			if p.what ~= "" then
 				label = label .. "  " .. p.what
 			end
-			if #label > 200 then
-				label = string.sub(label, 1, 199) .. "…"
-			end
+			label = truncate_text(label, 200)
 			table.insert(rows, {
 				id = "proc-" .. tostring(i),
 				label = label,
@@ -955,11 +1028,7 @@ local function memory_card(target: Target, sample: Sample, h: History, err: stri
 	local extra = if pressure ~= ""
 		then tr("cards_memory.memory_pressure", { value = pressure }, "Memory pressure: {value}")
 		else ""
-	local meta = meta_text(target, if extra ~= "" then extra else nil)
-	if err ~= nil and err ~= "" then
-		meta = meta .. " · " .. err
-	end
-	table.insert(rows, { id = "meta", text = meta })
+	add_meta_rows(rows, target, if extra ~= "" then extra else nil, sample, err)
 
 	local used_figure, used_unit = fmt_parts(used)
 	table.insert(rows, {
@@ -994,7 +1063,7 @@ local function memory_card(target: Target, sample: Sample, h: History, err: stri
 		id = "mem-history",
 		chart = {
 			kind = "spark",
-			series = pad_points(tail_series(h.mem, CARD_SPAN, "Memory", 0.85, 0.95), CARD_SPAN),
+			series = pad_points(tail_series(h.mem, CARD_SPAN, tr("cards_memory.memory", nil, "Memory"), 0.85, 0.95), CARD_SPAN),
 			min = 0,
 			max = 1,
 		},
@@ -1030,9 +1099,7 @@ local function memory_card(target: Target, sample: Sample, h: History, err: stri
 			if p.what ~= "" then
 				label = label .. "  " .. p.what
 			end
-			if #label > 200 then
-				label = string.sub(label, 1, 199) .. "…"
-			end
+			label = truncate_text(label, 200)
 			table.insert(rows, {
 				id = "mem-proc-" .. tostring(i),
 				label = label,
@@ -1053,11 +1120,7 @@ local function disk_card(target: Target, sample: Sample, h: History, err: string
 	end
 	local share = clamp01(used / total)
 	local free = math.max(0, total - used)
-	local meta = meta_text(target, sample.disk_path)
-	if err ~= nil and err ~= "" then
-		meta = meta .. " · " .. err
-	end
-	table.insert(rows, { id = "meta", text = meta })
+	add_meta_rows(rows, target, sample.disk_path, sample, err)
 
 	local figure, unit = fmt_parts(free)
 	table.insert(rows, {
@@ -1089,7 +1152,7 @@ local function disk_card(target: Target, sample: Sample, h: History, err: string
 		id = "disk-history",
 		chart = {
 			kind = "spark",
-			series = pad_points(tail_series(h.disk, CARD_SPAN, "Disk", 0.85, 0.95), CARD_SPAN),
+			series = pad_points(tail_series(h.disk, CARD_SPAN, tern.i18n.t("disk_metric"), 0.85, 0.95), CARD_SPAN),
 			min = 0,
 			max = 1,
 		},
@@ -1112,11 +1175,7 @@ local function network_card(target: Target, sample: Sample, h: History, err: str
 	if sample.iface ~= nil and sample.iface ~= "" then
 		table.insert(extra_bits, sample.iface)
 	end
-	local meta = meta_text(target, if #extra_bits > 0 then table.concat(extra_bits, " / ") else nil)
-	if err ~= nil and err ~= "" then
-		meta = meta .. " · " .. err
-	end
-	table.insert(rows, { id = "meta", text = meta })
+	add_meta_rows(rows, target, if #extra_bits > 0 then table.concat(extra_bits, " / ") else nil, sample, err)
 
 	table.insert(rows, {
 		id = "rx",
@@ -1150,9 +1209,10 @@ local function network_card(target: Target, sample: Sample, h: History, err: str
 			title = string.format("↓ %s  ↑ %s", fmt_speed(rx_i), fmt_speed(tx_i)),
 		})
 	end
+	local domain = net_domain(h)
 	table.insert(rows, {
 		id = "net-chart",
-		chart = { kind = "spark", series = pad_points(points, CARD_SPAN) },
+		chart = { kind = "spark", series = pad_points(points, CARD_SPAN), min = 0, max = domain },
 	})
 
 	table.insert(rows, {
@@ -1227,18 +1287,19 @@ local function render_metric(metric: string, pane: StatusPaneInfo?): WidgetView?
 			return {
 				text = "?",
 				tone = "error",
-				title = target.dest .. "\nlast probe failed: " .. err,
+				title = tern.i18n.t("last_probe_failed", { err = err }),
 				card = state_card(target, err),
 			}
 		end
 		return {
 			text = "…",
 			tone = "muted",
-			title = "SSH monitor: sampling " .. target.dest,
+			title = tern.i18n.t("sampling_title", { dest = target.dest }),
 			card = state_card(target, nil),
 		}
 	end
 
+	local stale, age = sample_stale(sample, err)
 	local meta = target.dest
 	if sample.host ~= nil and sample.host ~= "" and not string.find(target.dest, sample.host, 1, true) then
 		meta = meta .. " (" .. sample.host .. ")"
@@ -1247,34 +1308,37 @@ local function render_metric(metric: string, pane: StatusPaneInfo?): WidgetView?
 		meta = meta .. " · " .. sample.os
 	end
 	if err ~= nil then
-		meta = meta .. "\nlast probe failed: " .. err
+		meta = meta .. "\n" .. tern.i18n.t("last_probe_failed", { err = err })
+	end
+	if stale then
+		meta = meta .. "\n" .. tern.i18n.t("stale_data", { age = age })
 	end
 	local h = histories[key] or EMPTY_HISTORY
 
 	if metric == "cpu" then
 		local cpu = sample.cpu
 		if cpu == nil then
-			return { text = "--", tone = "muted", title = meta .. "\nCPU not reported" }
+			return { text = "--", tone = "muted", title = meta .. "\n" .. tern.i18n.t("not_reported_cpu") }
 		end
 		local share = clamp01(cpu / 100)
 		return {
 			text = fmt_pct(share),
-			tone = level_tone(share, 0.80, 0.95),
+			tone = if stale then "muted" else level_tone(share, 0.80, 0.95),
 			value = share,
 			series = copy_series(h.cpu),
-			title = meta .. string.format("\nCPU %.0f%%", cpu),
+			title = meta .. string.format("\n%s %.0f%%", tr("cards_cpu.cpu", nil, "CPU"), cpu),
 			card = cpu_card(target, sample, h, err),
 		}
 	elseif metric == "memory" then
 		local used = sample.mem_used
 		local total = sample.mem_total
 		if used == nil or total == nil or total <= 0 then
-			return { text = "--", tone = "muted", title = meta .. "\nmemory not reported" }
+			return { text = "--", tone = "muted", title = meta .. "\n" .. tern.i18n.t("not_reported_memory") }
 		end
 		local share = clamp01(used / total)
 		return {
 			text = fmt_pct(share),
-			tone = level_tone(share, 0.85, 0.95),
+			tone = if stale then "muted" else level_tone(share, 0.85, 0.95),
 			value = share,
 			series = copy_series(h.mem),
 			title = meta,
@@ -1284,14 +1348,14 @@ local function render_metric(metric: string, pane: StatusPaneInfo?): WidgetView?
 		local used = sample.disk_used
 		local total = sample.disk_total
 		if used == nil or total == nil or total <= 0 then
-			return { text = "--", tone = "muted", title = meta .. "\ndisk not reported" }
+			return { text = "--", tone = "muted", title = meta .. "\n" .. tern.i18n.t("not_reported_disk") }
 		end
 		local share = clamp01(used / total)
 		local free = math.max(0, total - used)
 		local figure, unit = fmt_parts(free)
 		return {
 			text = figure .. " " .. tr("disk.free_2", { unit = unit }, "{unit} free"),
-			tone = level_tone(share, 0.85, 0.95),
+			tone = if stale then "muted" else level_tone(share, 0.85, 0.95),
 			value = share,
 			series = copy_series(h.disk),
 			title = meta,
@@ -1301,22 +1365,18 @@ local function render_metric(metric: string, pane: StatusPaneInfo?): WidgetView?
 		local rx = sample.net_rx
 		local tx = sample.net_tx
 		if rx == nil or tx == nil then
-			return { text = "--", tone = "muted", title = meta .. "\nnetwork not reported" }
+			return { text = "--", tone = "muted", title = meta .. "\n" .. tern.i18n.t("not_reported_network") }
 		end
 		local total_now = rx + tx
-		local peak = HISTORY_NET_FLOOR
-		for _, v in ipairs(h.net) do
-			if v > peak then
-				peak = v
-			end
-		end
+		local domain = net_domain(h)
 		local series: { number } = {}
 		for i = 1, #h.net do
-			series[i] = clamp01(h.net[i] / peak)
+			series[i] = clamp01(h.net[i] / domain)
 		end
 		return {
 			text = fmt_speed(total_now),
-			value = clamp01(total_now / peak),
+			tone = if stale then "muted" else nil,
+			value = clamp01(total_now / domain),
 			series = series,
 			title = meta,
 			card = network_card(target, sample, h, err),
@@ -1344,10 +1404,10 @@ local function widget(
 	})
 end
 
-widget("cpu", "SSH CPU", "CPU load of the server the focused pane is ssh'd to.", "cpu", "cpu", { "graph", "bar", "ring", "text" })
-widget("memory", "SSH Memory", "Memory in use on the server the focused pane is ssh'd to.", "ram", "memory", { "bar", "ring", "text" })
-widget("disk", "SSH Disk", "Disk use on the server the focused pane is ssh'd to.", "cylinder", "disk", { "text", "bar", "ring" })
-widget("network", "SSH Network", "Network traffic of the server the focused pane is ssh'd to.", nil, "network", { "graph", "text" })
+widget("cpu", tern.i18n.t("widget_cpu_name"), tern.i18n.t("widget_cpu_desc"), "cpu", "cpu", { "graph", "bar", "ring", "text" })
+widget("memory", tern.i18n.t("widget_memory_name"), tern.i18n.t("widget_memory_desc"), "ram", "memory", { "bar", "ring", "text" })
+widget("disk", tern.i18n.t("widget_disk_name"), tern.i18n.t("widget_disk_desc"), "cylinder", "disk", { "text", "bar", "ring" })
+widget("network", tern.i18n.t("widget_network_name"), tern.i18n.t("widget_network_desc"), nil, "network", { "graph", "text" })
 
 -- Commands, events and timers ----------------------------------------
 
@@ -1382,19 +1442,19 @@ end
 
 tern.command({
 	id = "refresh",
-	title = "SSH Monitor: Refresh",
-	description = "Reconnect the monitor for the focused pane's ssh target.",
+	title = tern.i18n.t("cmd_title"),
+	description = tern.i18n.t("cmd_desc"),
 	icon = "monitor",
 	group = "SSH Monitor",
 	run = function(cx: WindowCx)
 		local focused = cx.session:focused()
 		if focused == nil then
-			cx:toast("warning", "No focused pane")
+			cx:toast("warning", tern.i18n.t("toast_no_pane"))
 			return
 		end
 		local target = focused_target(cx)
 		if target == nil then
-			cx:toast("warning", "No ssh command in the focused pane")
+			cx:toast("warning", tern.i18n.t("toast_no_ssh"))
 			return
 		end
 		refresh_active(target)
