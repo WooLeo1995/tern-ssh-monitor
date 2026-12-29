@@ -16,6 +16,7 @@ local CONNECT_TIMEOUT_MS = 10000
 local STALE_MS = 15000
 
 local SERIES_MAX = 120
+local MAX_CORE_BARS = 120
 local CARD_SPAN = 40
 local HISTORY_NET_FLOOR = 64 * 1024
 
@@ -83,6 +84,9 @@ type History = {
 	net: { number },
 	rx: { number },
 	tx: { number },
+	net_at: { number },
+	boot_rx: { number },
+	boot_tx: { number },
 }
 
 type Monitor = {
@@ -106,7 +110,7 @@ local retry_at: { [string]: number } = {}
 local active_key: string? = nil
 local monitor: Monitor? = nil
 
-local EMPTY_HISTORY: History = { cpu = {}, mem = {}, disk = {}, net = {}, rx = {}, tx = {} }
+local EMPTY_HISTORY: History = { cpu = {}, mem = {}, disk = {}, net = {}, rx = {}, tx = {}, net_at = {}, boot_rx = {}, boot_tx = {} }
 
 -- Formatting and localization -----------------------------------------
 
@@ -553,7 +557,7 @@ local function apply_sample(mon: Monitor, sample: Sample)
 
 	local h = histories[mon.key]
 	if h == nil then
-		h = { cpu = {}, mem = {}, disk = {}, net = {}, rx = {}, tx = {} }
+		h = { cpu = {}, mem = {}, disk = {}, net = {}, rx = {}, tx = {}, net_at = {}, boot_rx = {}, boot_tx = {} }
 		histories[mon.key] = h
 	end
 	if sample.cpu ~= nil then
@@ -569,6 +573,9 @@ local function apply_sample(mon: Monitor, sample: Sample)
 		push(h.net, sample.net_rx + sample.net_tx)
 		push(h.rx, sample.net_rx)
 		push(h.tx, sample.net_tx)
+		push(h.net_at, sample.at)
+		push(h.boot_rx, sample.boot_rx or -1)
+		push(h.boot_tx, sample.boot_tx or -1)
 	end
 	tern.chrome.refresh()
 end
@@ -962,13 +969,21 @@ local function cpu_card(target: Target, sample: Sample, h: History, err: string?
 			table.insert(rows, { text = core_heading, label = kinds, heading = true })
 		end
 		local bars: { any } = {}
-		for i, pct in ipairs(loads) do
-			local s = clamp01(pct / 100)
-			table.insert(bars, chart_bar(
-				s,
-				string.format("%s %d · %.0f%%", tr("cards_cpu.cpu", nil, "CPU"), i, s * 100),
-				level_tone(s, 0.80, 0.95)
-			))
+		local bucket = math.ceil(#loads / MAX_CORE_BARS)
+		local from = 1
+		while from <= #loads do
+			local to = math.min(from + bucket - 1, #loads)
+			local total = 0
+			for i = from, to do
+				total += loads[i]
+			end
+			local avg = total / (to - from + 1)
+			local s = clamp01(avg / 100)
+			local title = if from == to
+				then string.format("%s %d · %.0f%%", tr("cards_cpu.cpu", nil, "CPU"), from, s * 100)
+				else string.format("%s %d–%d · %.0f%%", tr("cards_cpu.cpu", nil, "CPU"), from, to, avg)
+			table.insert(bars, chart_bar(s, title, level_tone(s, 0.80, 0.95)))
+			from = to + 1
 		end
 		table.insert(rows, {
 			id = "cores",
@@ -1188,6 +1203,8 @@ local function network_card(target: Target, sample: Sample, h: History, err: str
 		text = tr("cards_network.upload", nil, "Upload"),
 	})
 
+	local last_count = math.min(#h.net, CARD_SPAN + 1)
+	local last_start = #h.net - last_count + 1
 	local n = math.min(#h.net, CARD_SPAN)
 	local start = #h.net - n + 1
 	local points: { any } = {}
@@ -1208,6 +1225,25 @@ local function network_card(target: Target, sample: Sample, h: History, err: str
 			value = total_i,
 			title = string.format("↓ %s  ↑ %s", fmt_speed(rx_i), fmt_speed(tx_i)),
 		})
+	end
+	local last_rx_bytes = sum_rx * 2
+	local last_tx_bytes = sum_tx * 2
+	local last_span_s = math.max(1, n) * 2
+	if last_count >= 2 then
+		local rx0 = h.boot_rx[last_start] or -1
+		local rx1 = h.boot_rx[#h.net] or -1
+		local tx0 = h.boot_tx[last_start] or -1
+		local tx1 = h.boot_tx[#h.net] or -1
+		if rx0 >= 0 and rx1 >= 0 and tx0 >= 0 and tx1 >= 0 then
+			local drx = rx1 - rx0
+			local dtx = tx1 - tx0
+			local span_ms = (h.net_at[#h.net] or 0) - (h.net_at[last_start] or 0)
+			if drx >= 0 and dtx >= 0 and span_ms > 0 then
+				last_rx_bytes = drx
+				last_tx_bytes = dtx
+				last_span_s = math.max(1, math.floor(span_ms / 1000 + 0.5))
+			end
+		end
 	end
 	local domain = net_domain(h)
 	table.insert(rows, {
@@ -1234,8 +1270,8 @@ local function network_card(target: Target, sample: Sample, h: History, err: str
 	})
 	table.insert(rows, {
 		id = "net-last",
-		label = tr("cards_memory.last_s", { value = CARD_SPAN * 2 }, "Last {value} s"),
-		text = "↓ " .. fmt_size(sum_rx * 2) .. "  ↑ " .. fmt_size(sum_tx * 2),
+		label = tr("cards_memory.last_s", { value = last_span_s }, "Last {value} s"),
+		text = "↓ " .. fmt_size(last_rx_bytes) .. "  ↑ " .. fmt_size(last_tx_bytes),
 	})
 	if sample.boot_rx ~= nil and sample.boot_tx ~= nil then
 		table.insert(rows, {
